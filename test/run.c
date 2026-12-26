@@ -1943,6 +1943,23 @@ static void t_style(void) {
             CHECK(*test_style_timer() == 201.0f, "a finisher playing (player state 0x14): paused (%.0f)", *test_style_timer());
             *(u16*)(fpl + 0x304) = 0x10; for (int i = 0; i < 100; i++) style_timer_tick(cmd);
             CHECK(*test_style_timer() == 101.0f, "a style combo (state 0x10): runs (%.0f)", *test_style_timer());
+            #define T_RUNS(what) do { *test_style_timer() = 201.0f; for (int i = 0; i < 100; i++) style_timer_tick(cmd); \
+                CHECK(*test_style_timer() == 101.0f, what ": runs (%.0f)", *test_style_timer()); } while (0)
+            #define T_PAUSED(what) do { *test_style_timer() = 201.0f; for (int i = 0; i < 100; i++) style_timer_tick(cmd); \
+                CHECK(*test_style_timer() == 201.0f, what ": paused (%.0f)", *test_style_timer()); } while (0)
+            G(u32, 0x10f9ee48) |= 0x2000; T_PAUSED("the HUD hidden ([10f9ee48] 0x2000: events, a Mirage Arena round change)"); G(u32, 0x10f9ee48) &= ~0x2000u;
+            *(u16*)(fpl + 0x304) = 0x18; *(s16*)(fpl + 0x310) = 1; T_RUNS("a shotlock being aimed (state 0x18 step 1)");
+            *(s16*)(fpl + 0x310) = 3; T_PAUSED("a shotlock firing (state 0x18 step 3)");
+            *(s16*)(fpl + 0x310) = 4; T_PAUSED("a shotlock's end (state 0x18 step 4)");
+            *(s16*)(fpl + 0x310) = 0;
+            *(u16*)(fpl + 0x304) = 0x1a; T_PAUSED("a D-Link change (state 0x1a)");
+            *(u16*)(fpl + 0x304) = 0x1d; *(u16*)(fpl + 0x312) = 0x13f; T_PAUSED("a prompt move (state 0x1d, Astro Shot)");
+            *(u16*)(fpl + 0x304) = 0x13; *(u16*)(fpl + 0x312) = 0xdf; T_PAUSED("a team move (state 0x13, Trinity Limit)");
+            *(u16*)(fpl + 0x312) = 0xe9; T_RUNS("another state-0x13 command (a dwarf, e9)");
+            *(u16*)(fpl + 0x304) = 0x17; *(u16*)(fpl + 0x312) = 0x13e; T_PAUSED("a friend move (state 0x17, Swing Slash)");
+            *(u16*)(fpl + 0x312) = 0x117; T_RUNS("a reprisal (state 0x17, Payback Raid)");
+            *(u16*)(fpl + 0x304) = 0x1f; *(u16*)(fpl + 0x312) = 0xf0; T_PAUSED("Dark Spiral (state 0x1f)");
+            *(u16*)(fpl + 0x304) = 0x10; *(u16*)(fpl + 0x312) = 0; *(s16*)(fpl + 0x310) = 0;
             G(u8*, 0x10f9ee40) = km; *test_style_timer() = 201.0f; }
           *(u32*)(cmd + 0x60) = 0; *(float*)(cmd + 0x20) = 0; for (int i = 0; i < 50; i++) style_timer_tick(cmd);
           CHECK(*test_style_timer() == 201.0f, "the game paused (frame time 0): paused (%.0f)", *test_style_timer());
@@ -1952,6 +1969,10 @@ static void t_style(void) {
           *(int*)(cmd + 0x1a8) = 1; *(u16*)(cmd + 0x188) = 0x154; style_timer_tick(cmd);
           for (int i = 0; i < 1498; i++) style_timer_tick(cmd);
           CHECK(*(int*)(cmd + 0x1a8) == 1 && test_style_timer_on(), "one tick before the end: still in the style");
+          *(u32*)(cmd + 0x60) = 0x4000; for (int i = 0; i < 30; i++) style_timer_tick(cmd);
+          CHECK(*(int*)(cmd + 0x1a8) == 1 && test_style_timer_on() && *test_style_timer() == 0.0f,
+                "out of time with an attack under way (+0x60 0x4000, a combo too): the style waits for it (level %d)", *(int*)(cmd + 0x1a8));
+          *(u32*)(cmd + 0x60) = 0;
           style_timer_tick(cmd);
           CHECK(*(int*)(cmd + 0x1a8) == 0 && !test_style_timer_on() && *(u16*)(cmd + 0x190) == 0x151 && !(*(u32*)(cmd + 0x64) & 0x100),
                 "time out: the game's end of a style - back to the normal style, not level 1 (level %d)", *(int*)(cmd + 0x1a8));

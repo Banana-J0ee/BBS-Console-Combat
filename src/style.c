@@ -43,6 +43,7 @@ extern int g_debug;
 #define L2D_CreateLayout(file, id, ctl)   FN(int, 0x1a4ec0, int, u16, int, void*)(file, id, ctl, NULL)
 #define L2D_Destroy(h)                    FN(void, 0x1a57f0, int)(h)
 #define L2D_Show(h, on)                   FN(int, 0x1a5b30, int, int)(h, on)
+#define L2D_IsVisible(h)                  FN(int, 0x1a6060, int)(h)
 #define L2D_GetControl(h)                 l2d_control(h)                     /* 8 = dead handle (guard.c: safe with the 2D system gone) */
 #define L2D_SetControl(h, c)              FN(int, 0x1a7520, int, int)(h, c)
 #define L2D_SetPos(h, x, y)               FN(int, 0x1a7660, int, float, float)(h, x, y)
@@ -98,6 +99,7 @@ static int   g_time;                    /* the figures (mp.c hud_timer_digits) *
 static int   g_fin;                     /* a finisher offer is up */
 static u8   *g_fin_cmd;
 static float g_fin_left, g_fin_total;
+static const char *g_st_why, *g_st_hold;      /* the timer's pause / wait reason, for the debug log */
 
 static float ini_f(const char *key, float def) {
     char b[64], d[64]; snprintf(d, sizeof d, "%g", def);
@@ -144,11 +146,44 @@ void style_timer_tick(u8 *cmd) {
        the room changed (reproduced 2026-12-24 by ending the style the frame the finisher was fired).  The finisher
        ends the style itself, as in the game. */
     if ((f60 & 0x24000) == 0x24000) return;
-    g_st_left -= dt;
-    if (g_st_left > 0) return;
+    /* Paused (as asked 2026-12-26): the HUD hidden ([10f9ee48] 0x2000 - events, cutscenes, the Mirage Arena's round
+       changes); a D-Link change (state 0x1a); a shotlock once it fires (state 0x18 past step 1 - aiming, step 1,
+       counts); the team and friend prompt moves - the context-prompt moves (state 0x1d), the team moves in state 0x13
+       (Unison Rush dd, Voltage Stack de, Trinity Limit df) and the friend moves in state 0x17 (Last Dance 138 ..
+       Turnover 146; that state's reprisals count); Dark Spiral, Dark Splicer and Dark Link (state 0x1f). */
+    u8 *mgr = G(u8*, 0x10f9ee40), *pl = mgr ? *(u8**)(mgr + 0x118) : NULL;
+    int st = pl ? *(u16*)(pl + 0x304) : 0, sub = pl ? *(s16*)(pl + 0x310) : 0, cid = pl ? *(u16*)(pl + 0x312) : 0;
+    int hud_off = (G(u32, 0x10f9ee48) & 0x2000) != 0;
+    const char *why = hud_off ? "HUD hidden" : st == 0x1a ? "D-Link change" : (st == 0x18 && sub != 1) ? "shotlock" :
+                      st == 0x1d ? "prompt move" : (st == 0x13 && cid >= 0xdd && cid <= 0xdf) ? "team move" :
+                      (st == 0x17 && cid >= 0x138 && cid <= 0x146) ? "friend move" : st == 0x1f ? "Dark move" : NULL;
+    if (why != g_st_why && g_debug) LOG(why ? "style: timer paused (%s)" : "style: timer runs%s", why ? why : "");
+    g_st_why = why;
+    if (why) return;
+    if (g_st_left > 0) { g_st_left -= dt; if (g_st_left > 0) return; g_st_left = 0; }
+    /* Out of time: the style ends once the game could end it itself - its gauge window (+0x9c) shown and no
+       attack, finisher or prompt move under way (+0x60 0xc000, the game's own test at 2367d3: a combo is let finish -
+       the log, 2026-12-26: out of time at a combo's first steps, ended with its last).  A window that is hidden
+       then (a shotlock being aimed, the HUD going off) and ended anyway goes out with "destroy when done" (237f20
+       kind 4), but a hidden layout never plays to its end: it stayed for good and kept the style's files (the style
+       slot, group 0x13ec) in use, and the next change into a level-1 style or a D-Link waited for them forever -
+       the Mirage Arena softlock (reproduced 2026-12-26: time out during a shotlock, then a new style). */
+    { int h = *(int*)(cmd + 0x9c);
+      const char *hold = (h > 0 && L2D_GetControl(h) != 8 && !L2D_IsVisible(h)) ? "gauge window hidden" :
+                         (f60 & 0xc000) ? "attack, finisher or prompt move under way" : NULL;
+      if (hold != g_st_hold && g_debug && hold) LOG("style: out of time - waits (%s)", hold);
+      g_st_hold = hold;
+      if (hold) return; }
     LOG("style: time out, style %x level %d ends", id, lv);
     g_active = 0; g_fin = 0;                                    /* our offers go with it */
     FN(void, 0x232c10, u8*)(cmd);
+    /* and should the outgoing window be hidden all the same, it goes now, as the game's own does when it cannot
+       play out (237f20 kind 4 with +0x64 0x80: destroyed at once) */
+    { int h = *(int*)(cmd + 0xa4);
+      if (h > 0 && h != *(int*)(cmd + 0x98) && L2D_GetControl(h) != 8 && !L2D_IsVisible(h)) {
+          LOG("style: the ended style's gauge window was hidden - removed");
+          L2D_Destroy(h); *(int*)(cmd + 0xa4) = 0;
+      } }
     g_st_on = 0;
 }
 float *test_style_timer(void) { return &g_st_left; }
