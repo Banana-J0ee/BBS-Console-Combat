@@ -186,6 +186,12 @@ static int g_link_req;                  /* the Link entry was confirmed: answer 
 static int g_link_was_open;
 static int g_was_linked;                /* a D-Link was active the frame before */
 static int g_revert;                    /* frames left since a Revert press (the list's "end the link"): see link_cursor */
+/* Each list keeps its cursor until one of its own entries is used; then that list, and only that one, opens on its
+   first row next time (2026-12-23, as asked).  Magic / Items: g_sel is set to 0 when the command is taken.  D-Link:
+   choosing a link or Revert sets g_link_top; the next time the list opens with no link running its cursor
+   (cmd+0x354, which the game keeps and does not set on opening, 2388a0) goes to 0 - during the link the list still
+   opens on Revert (the game turns the linked one's row into it, 2042f0, and the cursor is on that row). */
+static int g_link_top;
 static int g_link_close;                /* the jump button was pressed with the D-Link list open: close it */
 static int g_in_cmd, g_swallow;         /* inside the command object's update / keep the confirm button from the game */
 static u8 *g_cmd_seen;
@@ -319,9 +325,10 @@ static void uncover_attack(u8 *cmd);
 #define REVERT_FRAMES 300
 static void link_cursor(u8 *cmd, int open) {
     int linked = link_active(cmd);
-    if (g_link_was_open && !open && linked) g_cur = E_ATTACK;     /* a link was chosen */
+    if (g_link_was_open && !open && linked) { g_cur = E_ATTACK; g_link_top = 1; }   /* a link was chosen */
     if (g_was_linked && !linked) {
         if (g_revert) {
+            g_link_top = 1;
             if (g_debug) LOG("menu: D-Link reverted (%d frames after the press): the cursor to Attack", REVERT_FRAMES - g_revert);
             g_cur = E_ATTACK;
         } else if (g_debug) LOG("menu: D-Link over on its own: the cursor stays (%d)", g_cur);
@@ -527,6 +534,7 @@ static int MSABI menu_input(u8 *cmd) {
                 *(u64*)(cmd + 0x80) = *c; *(u64*)(cmd + 0x88) = *c;
                 *(u8**)(cmd + 0x90) = P;
                 g_state = S_MAIN; g_cur = E_ATTACK;         /* back to the main menu, as in KH2 */
+                g_sel[kind] = 0;                            /* used: this list opens on its first row next time */
             }
         }
         return 0;
@@ -538,8 +546,12 @@ static int MSABI menu_input(u8 *cmd) {
     if (c_right_open && g_cur != E_ATTACK && FN(int, 0x2729f0, u8*)(pad)) ok = 1;
     if (ok && g_cur != E_ATTACK && entry_usable(cmd, g_cur)) {
         if (g_cur == E_LINK) {
+            s8 keep = (s8)cmd[0x354];
+            int top = g_link_top && !link_active(cmd);
+            if (top) cmd[0x354] = 0;                        /* a link or Revert was chosen last time: the first row */
             g_link_req = 1;
             int r = FN(int, 0x2385c0, u8*)(cmd);            /* the game's own "open the D-Link list" */
+            if (top) { if (r) g_link_top = 0; else cmd[0x354] = (u8)keep; }
             g_link_req = 0;
             if (r) return 1;
         } else { g_state = g_cur == E_MAGIC ? S_MAGIC : S_ITEM; SE(1); }
@@ -555,6 +567,20 @@ static int list_first_row(int e, int n) { int first = e; if (first + n - 1 > 3) 
 static float list_y(int e, int idx, int n) { return row_y(list_first_row(e, n) + idx); }
 static void set_control(int h, int ctl) { if (L2D_GetControl(h) != ctl) L2D_SetControl(h, ctl); }
 static void set_node_control(int h, u16 node, int ctl) { if (L2D_GetNodeControl(h, node) != ctl) L2D_SetNodeControl(h, node, ctl); }
+/* A D-Link row's plate changed by the mod.  Setting a control resets every node's, so the two affinity hearts
+   (nodes 3, 4) went to control 4 - drawn full - until the game next set them (the cursor reaching the row or
+   moving; logged 2026-12-23, rows with no affinity showing full hearts after the list opened).  The hearts the
+   game showed are put back, at the plain plate's places (0 / 1 full / empty at the large plate's -> 2 / 3), so
+   they keep following the link level as the game sets them. */
+static void link_row_control(int h, int ctl) {
+    int hc[2];
+    for (u16 nd = 3; nd <= 4; nd++) hc[nd - 3] = L2D_GetNodeControl(h, nd);
+    set_control(h, ctl);
+    for (u16 nd = 3; nd <= 4; nd++) {
+        int c = hc[nd - 3];
+        if (c >= 0 && c <= 3) set_node_control(h, nd, c < 2 ? c + 2 : c);
+    }
+}
 /* An animation record and a key of a 2D sequence, as in the file.  Every object of a node plays one record (CD2Obj
    +0x30) whose keys are looked up in the object's key table (+0x38); a record's keys follow each other by kind,
    the colour keys last. */
@@ -830,9 +856,24 @@ static void MSABI plate_update_hook(u8 *P) {
            while the list is open. */
         if (!link_open(cmd)) { if (L2D_GetControl(h) == 5) link_cursor_body(h); link_row_places(h); return; }
         L2D_SetNodeText(h, 1, "");
-        /* the game puts the whole plate in control 0 when the cursor reaches it (flag 4) */
-        int selected = (fl & 4) != 0;
-        if (selected && L2D_GetControl(h) == 0) {
+        /* the game puts the whole plate in control 0 when the cursor reaches it (flag 4).  The row under the cursor
+           is taken from the list's cursor (cmd+0x354, as link_scroll), not from that flag alone: when the rows turn
+           usable with the list open (the gauge fills), the game sets them all to control 3 and clears the flag on
+           that frame, and gives the cursor row control 0 and the flag again the next - a frame without the shift
+           to the right, the row kicked left and back (log 2026-12-23).  On that frame it keeps the cursor look. */
+        int cur = (s8)cmd[0x354] < 0 ? cmd[0x350] - 1 : (s8)cmd[0x354];
+        int selected = (fl & 4) != 0 || (s8)P[0x6c] == cur;
+        /* A row that cannot be used (+0x60 bit 2 - set on every row from the frame the list opens, read in the log
+           2026-12-23) gets the game's look for it, control 4 (dim plate and name), at once.  The game leaves a row
+           not under the cursor in the plain control 3 with a dim name, which the white name below turned into a
+           ready look; the cursor row it marks only ~140 ms after the list opens, so it flashed from ready to grey.
+           The cursor row keeps its shift to the right. */
+        int unusable = (fl & 2) != 0;
+        if (unusable) { if (L2D_GetControl(h) != 4 && L2D_GetControl(h) != 5) link_row_control(h, 4); }
+        else if (L2D_GetControl(h) == 4 || (selected && L2D_GetControl(h) == 3))
+            link_row_control(h, selected ? 0 : 3);                            /* usable now (the list stayed open) */
+        if (unusable) {}
+        else if (selected && L2D_GetControl(h) == 0) {
             link_cursor_body(h);
             set_node_control(h, 2, 1);                      /* name: bright, at the plain plate's place */
             /* the two affinity hearts (nodes 3, 4): controls 0 / 1 = full / empty placed for the large plate,
@@ -840,6 +881,7 @@ static void MSABI plate_update_hook(u8 *P) {
             for (u16 nd = 3; nd <= 4; nd++) { int c = L2D_GetNodeControl(h, nd); if (c == 0 || c == 1) L2D_SetNodeControl(h, nd, c + 2); }
         }
         else if (!selected && L2D_GetControl(h) == 3) set_node_control(h, 2, 1);   /* ready, not under the cursor: white as well */
+        /* (an unusable row: nothing more - control 4 is the game's whole look for it) */
         /* the name (node 2 of l_comand, at -3) starts 2 further left than a Magic / Items row's (node 0 of d_comand, at -1;
            the text sits at +17 in both): moved to the same place */
         link_row_places(h);

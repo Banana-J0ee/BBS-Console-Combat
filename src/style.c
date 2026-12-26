@@ -43,6 +43,7 @@ extern int g_debug;
 #define L2D_CreateLayout(file, id, ctl)   FN(int, 0x1a4d60, int, u16, int, void*)(file, id, ctl, NULL)
 #define L2D_Destroy(h)                    FN(void, 0x1a5690, int)(h)
 #define L2D_Show(h, on)                   FN(int, 0x1a59d0, int, int)(h, on)
+#define L2D_IsVisible(h)                  FN(int, 0x1a5f00, int)(h)
 #define L2D_GetControl(h)                 l2d_control(h)                     /* 8 = dead handle (guard.c: safe with the 2D system gone) */
 #define L2D_SetControl(h, c)              FN(int, 0x1a73c0, int, int)(h, c)
 #define L2D_SetPos(h, x, y)               FN(int, 0x1a7500, int, float, float)(h, x, y)
@@ -76,7 +77,7 @@ static float c_time_x = 107, c_time_y = 8.5f, c_time_scale = 0.6f;   /* ... its 
    counters and the "full" flag cleared - from the command update (menu.c cmd_update_hook, before the game's update),
    where the game runs it.  Our offers go with it.  The bar: hud_timer_bar (the old offer bar) in the gap between the
    gauge window and the Attack row. */
-static float c_style_time = 25;         /* seconds; 0 = no timer */
+static float c_style_time = 17.5f;        /* seconds; 0 = no timer */
 static float c_sbar_x = 17.0f, c_sbar_y = 196.75f, c_sbar_w = 84, c_sbar_h = 2.6f;   /* the bar: left, top, size */
 static u32   c_sbar_col = 0x8020a0ff;   /* its fill (the old offer bar's orange) */
 static int   g_st_on;                   /* a style is being timed */
@@ -98,6 +99,7 @@ static int   g_time;                    /* the figures (mp.c hud_timer_digits) *
 static int   g_fin;                     /* a finisher offer is up */
 static u8   *g_fin_cmd;
 static float g_fin_left, g_fin_total;
+static const char *g_st_why, *g_st_hold;      /* the timer's pause / wait reason, for the debug log */
 
 static float ini_f(const char *key, float def) {
     char b[64], d[64]; snprintf(d, sizeof d, "%g", def);
@@ -115,24 +117,73 @@ void style_timer_tick(u8 *cmd) {
     u16 id = *(u16*)(cmd + 0x188);
     float dt = *(float*)(cmd + 0x20);
     if (!(dt >= 0) || dt > 6) dt = 1;
-    if (lv <= 0 || (f60 & 0x40000) || (f64 & 0x80)) { g_st_on = 0; g_st_id = id; g_st_lv = 0; g_st_wait = 0; return; }
+    if (lv <= 0) { g_st_on = 0; g_st_id = id; g_st_lv = 0; g_st_wait = 0; return; }          /* no style */
+    /* Forced styles (+0x64 0x40000, as in style_decide) and linked D-Links (+0x64 0x80) are not timed.  (+0x60
+       0x40000 is no use: the log has it for a moment during some commands in a normal style, ids 101 and 10a.)
+       A style that comes in while one is set is recorded, so it is never timed; one set for a moment during a timed
+       style pauses it - the style and its level stay recorded, so nothing restarts afterwards. */
+    int skip = (f64 & 0x40000) || (f64 & 0x80);
+    (void)f60;
     /* A change takes two steps (seen in the log): the level goes up when the style is accepted, the new style
        (+0x188) is recorded ~1.1 s later, when the change has played.  The timer starts at the second: the style
        is in.  A level change whose style stays the same 3 s (none seen) starts it anyway. */
     if (id != g_st_id || (lv != g_st_lv && (g_st_wait += dt) > 180)) {
-        g_st_on = 1; g_st_id = id; g_st_lv = lv; g_st_wait = 0; g_st_left = c_style_time * 60.0f;
+        g_st_id = id; g_st_lv = lv; g_st_wait = 0;
+        if (skip) { g_st_on = 0; if (g_debug) LOG("style: style %x level %d is forced or linked - not timed", id, lv); return; }
+        g_st_on = 1; g_st_left = c_style_time * 60.0f;
         if (g_debug) LOG("style: timer starts, style %x level %d, %.0f s", id, lv, c_style_time);
     } else if (lv != g_st_lv) { g_st_on = 0; return; }           /* the change is playing: no timer, no bar */
-    if (!g_st_on) return;
+    else g_st_wait = 0;
+    if (!g_st_on || skip) return;
     /* A finisher plays out: paused while the player is in state 0x14 (the log: only the finisher, from "fired" to its
        end, both parts; style attacks are 0x10, items 0x12).  cmd+0x60 0xc000 is no use: set in combos too. */
     { u8 *m = G(u8*, 0x10f9f540), *pl = m ? *(u8**)(m + 0x118) : NULL;
       if (pl && *(u16*)(pl + 0x304) == 0x14) return; }
-    g_st_left -= dt;
-    if (g_st_left > 0) return;
+    /* ... and from the moment it is fired (+0x60 0x20000 available with 0x4000 fired, as finisher_hook reads them):
+       the player only goes into state 0x14 a frame or two later.  Ended in between (reported on 1.13: a finisher
+       mashed as the timer ran out), 232c10 cleared "available" and the game's end of the finisher (233f70, which
+       starts by testing it) never ran: "fired" stayed set, and attacks, the command menu and Slide were dead until
+       the room changed (reproduced 2026-12-24 by ending the style the frame the finisher was fired).  The finisher
+       ends the style itself, as in the game. */
+    if ((f60 & 0x24000) == 0x24000) return;
+    /* Paused (as asked 2026-12-26): the HUD hidden ([10f9ee48] 0x2000 - events, cutscenes, the Mirage Arena's round
+       changes); a D-Link change (state 0x1a); a shotlock once it fires (state 0x18 past step 1 - aiming, step 1,
+       counts); the team and friend prompt moves - the context-prompt moves (state 0x1d), the team moves in state 0x13
+       (Unison Rush dd, Voltage Stack de, Trinity Limit df) and the friend moves in state 0x17 (Last Dance 138 ..
+       Turnover 146; that state's reprisals count); Dark Spiral, Dark Splicer and Dark Link (state 0x1f). */
+    u8 *mgr = G(u8*, 0x10f9f540), *pl = mgr ? *(u8**)(mgr + 0x118) : NULL;
+    int st = pl ? *(u16*)(pl + 0x304) : 0, sub = pl ? *(s16*)(pl + 0x310) : 0, cid = pl ? *(u16*)(pl + 0x312) : 0;
+    int hud_off = (G(u32, 0x10f9f548) & 0x2000) != 0;
+    const char *why = hud_off ? "HUD hidden" : st == 0x1a ? "D-Link change" : (st == 0x18 && sub != 1) ? "shotlock" :
+                      st == 0x1d ? "prompt move" : (st == 0x13 && cid >= 0xdd && cid <= 0xdf) ? "team move" :
+                      (st == 0x17 && cid >= 0x138 && cid <= 0x146) ? "friend move" : st == 0x1f ? "Dark move" : NULL;
+    if (why != g_st_why && g_debug) LOG(why ? "style: timer paused (%s)" : "style: timer runs%s", why ? why : "");
+    g_st_why = why;
+    if (why) return;
+    if (g_st_left > 0) { g_st_left -= dt; if (g_st_left > 0) return; g_st_left = 0; }
+    /* Out of time: the style ends once the game could end it itself - its gauge window (+0x9c) shown and no
+       attack, finisher or prompt move under way (+0x60 0xc000, the game's own test at 2367d3: a combo is let finish -
+       the log, 2026-12-26: out of time at a combo's first steps, ended with its last).  A window that is hidden
+       then (a shotlock being aimed, the HUD going off) and ended anyway goes out with "destroy when done" (237f20
+       kind 4), but a hidden layout never plays to its end: it stayed for good and kept the style's files (the style
+       slot, group 0x13ec) in use, and the next change into a level-1 style or a D-Link waited for them forever -
+       the Mirage Arena softlock (reproduced 2026-12-26: time out during a shotlock, then a new style). */
+    { int h = *(int*)(cmd + 0x9c);
+      const char *hold = (h > 0 && L2D_GetControl(h) != 8 && !L2D_IsVisible(h)) ? "gauge window hidden" :
+                         (f60 & 0xc000) ? "attack, finisher or prompt move under way" : NULL;
+      if (hold != g_st_hold && g_debug && hold) LOG("style: out of time - waits (%s)", hold);
+      g_st_hold = hold;
+      if (hold) return; }
     LOG("style: time out, style %x level %d ends", id, lv);
     g_active = 0; g_fin = 0;                                    /* our offers go with it */
     FN(void, 0x232930, u8*)(cmd);
+    /* and should the outgoing window be hidden all the same, it goes now, as the game's own does when it cannot
+       play out (237f20 kind 4 with +0x64 0x80: destroyed at once) */
+    { int h = *(int*)(cmd + 0xa4);
+      if (h > 0 && h != *(int*)(cmd + 0x98) && L2D_GetControl(h) != 8 && !L2D_IsVisible(h)) {
+          LOG("style: the ended style's gauge window was hidden - removed");
+          L2D_Destroy(h); *(int*)(cmd + 0xa4) = 0;
+      } }
     g_st_on = 0;
 }
 float *test_style_timer(void) { return &g_st_left; }

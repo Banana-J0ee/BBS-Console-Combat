@@ -152,56 +152,67 @@ static int MSABI floor_ability_hook(u8 *player, u16 id) {
 #define FLOOR_FN 0xd29d0
 #define FLOOR_FN_CALL 0x2d2230       /* the enemy damage function 1402d24b0 asks for EXP Zero's minimum */
 #define FLOOR_BOSS_MAX 1500          /* the table's boss row ends there */
-typedef struct { char name[8]; s16 pct; } BossHp;
+/* pct: percent of the game's HP, decimals allowed.  base: the story fight's HP in its .epd (read from the game files,
+   2026-12-21); a listed boss loaded with any other value - a Mirage Arena copy, say - is left alone.  0 = any. */
+typedef struct { char name[8]; float pct; short base; } BossHp;
 static const BossHp k_boss_hp[] = {
+    /* opening: Wheel Master (Terra, Enchanted Dominion) 400 -> 500, its spindle arm 250 -> 300 (2026-12-21; the Mirage
+       Arena's Wheel Master and arm are b50vs00 / b51vs00, .epd files of their own) */
+    { "b10sb00", 125, 400 }, { "b11sb00", 120, 250 },
+    /* opening: Symphony Master (Terra, Castle of Dreams) 450 -> 525 (2026-12-21; his instruments b02..b04cd00 were 250
+       for a few hours, back to their 200 on request) */
+    { "b01cd00", 116.67f, 450 },
     /* early-mid: x1.10 */
-    { "b03sb00", 110 }, { "b10ex00", 110 }, { "b10ex01", 110 }, { "b32ex00", 110 },
-    { "b01rg00", 110 }, { "b04rg00", 110 }, { "b05rg00", 110 }, { "b06rg00", 110 }, { "b07rg00", 110 }, { "b08rg00", 110 },
+    { "b03sb00", 110, 600 }, { "b10ex00", 110, 550 }, { "b10ex01", 110, 550 }, { "b32ex00", 110, 600 },
+    { "b01rg00", 110, 800 }, { "b04rg00", 110, 800 }, { "b05rg00", 110, 800 }, { "b06rg00", 110, 800 }, { "b07rg00", 110, 800 }, { "b08rg00", 110, 800 },
     /* mid: x1.20 */
-    { "b30he00", 105 }, { "b40he00", 105 } /* Zack, helmet and not: 630 */, { "b01he00", 120 }, { "b10he00", 120 },
-    { "b20ls00", 105 } /* Experiment 221: 525 */, { "b01ls00", 120 }, { "b02ls00", 120 }, { "b10ls00", 120 },
+    { "b30he00", 105, 600 }, { "b40he00", 105, 600 } /* Zack, helmet and not: 630 */, { "b01he00", 120, 450 }, { "b10he00", 120, 400 },
+    { "b20ls00", 105, 500 } /* Experiment 221: 525 */, { "b01ls00", 120, 500 }, { "b02ls00", 120, 500 }, { "b10ls00", 120, 600 },
     /* late worlds and the story finales: x1.30 */
-    { "b01pp00", 130 }, { "b20pp00", 100 } /* Peter Pan: 700, as the game has it */, { "b10ex02", 130 }, { "b11ex00", 130 }, { "b20ex00", 130 },
-    { "b30ex00", 130 }, { "b40ex00", 130 }, { "b63ex00", 130 }, { "b50ex00", 130 },
+    { "b01pp00", 130, 700 }, { "b20pp00", 100, 700 } /* Peter Pan: 700, as the game has it */, { "b10ex02", 130, 600 }, { "b11ex00", 130, 700 }, { "b20ex00", 130, 750 },
+    { "b30ex00", 130, 750 }, { "b40ex00", 130, 900 }, { "b63ex00", 130, 1000 }, { "b50ex00", 130, 1000 },
     /* Final Episode: x1.25 */
-    { "b51ex00", 125 }, { "b52ex00", 125 },
+    { "b51ex00", 125, 1200 }, { "b52ex00", 125, 1500 },
 };
 #define BOSS_HP_MAX 96
 static BossHp g_boss_hp[BOSS_HP_MAX];
 static int g_boss_hp_n, c_boss_hp = 1;
-static void boss_hp_set(const char *name, int pct) {
+static void boss_hp_set(const char *name, float pct, int base) {
     if (!name[0] || strlen(name) > 7) return;
-    if (pct < 10) pct = 100; if (pct > 500) pct = 500;
-    for (int i = 0; i < g_boss_hp_n; i++) if (!strcmp(g_boss_hp[i].name, name)) { g_boss_hp[i].pct = (s16)pct; return; }
-    if (g_boss_hp_n < BOSS_HP_MAX) { snprintf(g_boss_hp[g_boss_hp_n].name, 8, "%s", name); g_boss_hp[g_boss_hp_n++].pct = (s16)pct; }
+    if (!(pct >= 10.0f)) pct = 100.0f; if (pct > 500.0f) pct = 500.0f;
+    for (int i = 0; i < g_boss_hp_n; i++) if (!strcmp(g_boss_hp[i].name, name)) { g_boss_hp[i].pct = pct; if (base >= 0) g_boss_hp[i].base = (short)base; return; }
+    if (g_boss_hp_n < BOSS_HP_MAX) { snprintf(g_boss_hp[g_boss_hp_n].name, 8, "%s", name); g_boss_hp[g_boss_hp_n].base = (short)(base > 0 ? base : 0); g_boss_hp[g_boss_hp_n++].pct = pct; }
 }
 static void boss_hp_config(void) {
     g_boss_hp_n = 0;
-    for (unsigned i = 0; i < sizeof k_boss_hp / sizeof *k_boss_hp; i++) boss_hp_set(k_boss_hp[i].name, k_boss_hp[i].pct);
+    for (unsigned i = 0; i < sizeof k_boss_hp / sizeof *k_boss_hp; i++) boss_hp_set(k_boss_hp[i].name, k_boss_hp[i].pct, k_boss_hp[i].base);
     c_boss_hp = (int)ini_f("BossHP", "Enabled", 1.0f);
     static char sec[8192]; sec[0] = sec[1] = 0;
     GetPrivateProfileSectionA("BossHP", sec, sizeof sec, g_ini);
     for (char *e = sec; *e; e += strlen(e) + 1) {
-        char k[32]; int v;
-        if (sscanf(e, " %31[^= ] = %d", k, &v) != 2) continue;
+        char k[32]; float v;
+        if (sscanf(e, " %31[^= ] = %f", k, &v) != 2) continue;
         for (char *c = k; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
         if (k[0] != 'b') continue;
-        boss_hp_set(k, v);
+        boss_hp_set(k, v, -1);                                     /* keeps a listed boss's story HP check */
     }
 }
-static int boss_hp_pct(const char *name) {
-    for (int i = 0; i < g_boss_hp_n; i++) if (!strncmp(name, g_boss_hp[i].name, 8)) return g_boss_hp[i].pct;
-    return 100;
+static const BossHp *boss_hp_find(const char *name) {
+    for (int i = 0; i < g_boss_hp_n; i++) if (!strncmp(name, g_boss_hp[i].name, 8)) return &g_boss_hp[i];
+    return NULL;
 }
+static float boss_hp_pct(const char *name) { const BossHp *b = boss_hp_find(name); return b ? b->pct : 100.0f; }
 /* after the game set ent's HP from epd: the listed boss gets its share */
 static void boss_hp_apply(u8 *ent, const u8 *epd) {
     if (!c_boss_hp || !ent || !epd || ent[0xf0] != 'b' || memcmp(epd, "@EPD", 4)) return;
-    int pct = boss_hp_pct((const char*)ent + 0xf0);
-    if (pct == 100) return;
+    const BossHp *bh = boss_hp_find((const char*)ent + 0xf0);
+    if (!bh || bh->pct == 100.0f) return;
+    float pct = bh->pct;
     int base = (int)*(const float*)(epd + 0xc);
+    if (bh->base && base != bh->base) return;                    /* not the story fight's HP: an arena copy etc. */
     s16 *cur = (s16*)(ent + 0x238), *max = (s16*)(ent + 0x23a);
     if (base <= 0 || *max != (s16)base) return;                  /* not the value the game just wrote */
-    int hp = (base * pct + 50) / 100; if (hp > 32767) hp = 32767; if (hp < 1) hp = 1;
+    int hp = (int)((float)base * pct / 100.0f + 0.5f); if (hp > 32767) hp = 32767; if (hp < 1) hp = 1;
     *max = (s16)hp;
     if (*cur == (s16)base) *cur = (s16)hp;
 }
@@ -223,7 +234,7 @@ static u64 MSABI floor_hp_hook(int *dmg, u32 id, int maxhp, const char *name) {
 void test_boss_hp_apply(u8 *ent, const u8 *epd) { boss_hp_apply(ent, epd); }
 void test_boss_hp_reset(u8 *ent) { epd_reset_hook(ent); }
 u64 test_floor_hp(int *dmg, u32 id, int maxhp, const char *name) { return floor_hp_hook(dmg, id, maxhp, name); }
-int test_boss_hp_pct(const char *name) { return boss_hp_pct(name); }
+int test_boss_hp_pct(const char *name) { return (int)(boss_hp_pct(name) + 0.5f); }
 static void load_ini(void) {
     c_max_base = ini_f("MP", "MaxAtLevel1", c_max_base);
     c_max_base = ini_f("MP", "Baseline", c_max_base);
