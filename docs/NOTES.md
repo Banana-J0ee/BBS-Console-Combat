@@ -753,7 +753,7 @@ field), cast_timing.md (KH2 vs BBS cast data; scripts in /home/claude/bbs/speed)
 * Handles cannot be mistaken for one another: a freed slot's id grows by 0x400 (l2d_api.md), so a stale handle of
   ours never names a newer game instance.
 
-## OpenKH Mod Manager package (modmanager/, tools/package.sh -> dist/BBS-KH2-Style.zip)
+## OpenKH Mod Manager package (modmanager/, tools/package.sh -> dist/Console-Combat.zip)
 - The package is the same DLL under the name dll/bbskh2.dll plus dll/bbskh2.ini, two `copy` assets in mod.yml.
   The Mod Manager copies them to <CompiledModPath = .../mod/bbs>/dll/, and Panacea (the mod loader, dbghelp.dll
   in the game folder) loads every DLL in <mod_path>/<game>/dll/ at start-up [OpenKh.Research.Panacea
@@ -976,7 +976,11 @@ field), cast_timing.md (KH2 vs BBS cast data; scripts in /home/claude/bbs/speed)
   2d52d2 2d52f2) and `1402d2ec0(ent)` (.epd at `ent+0x250`; called at 2b7dfe).  The calls are wrapped: after the
   game's own write, a listed boss gets percent x the value - only when `+0x23a` still holds the .epd value, so
   nothing is scaled twice.  No boss script sets a max HP of its own (they only read GetHpMax).
-* Default ramp: opening bosses 100, early-mid 110, mid 120, late worlds and story finales 130, Final Episode 125.
+* Default ramp: opening bosses 100 (but Wheel Master b10sb00 125 = 500 and its spindle arm b11sb00 120 = 300, 2026-12-21;
+  the Mirage Arena's Wheel Master / arm / piece are b50vs00 / b51vs00 / b52vs00 with .epd files of their own; Symphony
+  Master b01cd00 116.67 = 525 (his instruments were 250 for a few hours, back to 200), not in the arena; the percent may have
+  decimals).  Each default entry also holds the story fight's .epd HP (all read from the game files on 2026-12-21);
+  a listed name loaded with any other value is left alone, early-mid 110, mid 120, late worlds and story finales 130, Final Episode 125.
   Not listed: superbosses (b01ex00 999, b12ex00 200 at x0.5/x0.25 taken, b81vs00 1000 at x0.5, b85vs00 1500),
   Dark Hide b02ex00 1650, Mirage Arena (b*vs00), Disney Town (b*dc00).
 * EXP Zero's minimum (`1400d2960`, called at 2d2510) has its boss row at 200..1500 HP; the wrapped call looks a
@@ -1950,3 +1954,41 @@ the Attack row (198), placed from the user's screenshot. t_style.
 2026-12-17: StyleTime 22 (asked for).
 2026-12-17: StyleTime back to 25 (asked for).
 2026-12-18: Quickload (0x1a6) shown with MP Haste's name ("SP Haste"; text only, the name - no D-Link ability has a description). Asked for.
+
+## Enemy animation speed (speed.c espd_*, `[EnemySpeed]`; 2026-12-21)
+
+* Every object's base update advances its animation by its frame time (+0x20, what `GetFrameRate` returns) times its
+  speed factor (+0x1a8; `SetMotionSpeed` writes it, so do Haste / Slow / Stop): `1d60cd mulss xmm6, [rdi+0x1a8]`, then
+  `1d60e1 call efc10(motion = [rdi+0x78], step, 1)`.  That call is redirected through a near stub (`mov r9, rdi; mov
+  rax, espd_step; jmp rax`) so the object comes along as a 4th argument; a listed code at +0xf0 gets its step
+  multiplied.  Movement set by the scripts (`SetVelocity`, `SetMovementCoefficient` = [obj+0x80]+0x198) and timers they
+  count from `GetFrameRate` are not touched.
+* Defaults: Symphony Master b01cd00 and its instruments b02cd00..b04cd00 x1.3 (asked for; revert point branch
+  1.14-before-enemy-speed).  Test: in t_bosshp.
+
+## Symphony Master idle (revenge.lua PACE_ONLY; 2026-12-21)
+
+* Read from his script (b01cd00, decompiled on request): Idling sets RandomInRange(60, 120) frames, then plans a round
+  (instrument attacks one after another -> Orchestra Hit if all three live -> Spin or Baton Throw; under 40 % HP Jump /
+  Big Baton ...); every move ends in Wait (120 frames).  The instruments (b02cd00 trumpet, b03cd00 violin, b04cd00
+  drum) only orbit and act on his messages; their OnDamage returns 0 (always flinch), Damage -> Return -> Idling,
+  no counter; his plan ignores hits on them (only his own damage, or an instrument destroyed -> Hysteria, restarts).
+* PACE_ONLY = { b01cd00 = { states = { Idling = "idle" }, scale = "symIdle" } }: attached through attachMob (no
+  revenge values), its Idling SetTimer x RV.symIdle ([Bosses] SymphonyMasterIdle, marker 9009.5, default 0.5 - his
+  own value since the same day; first it was Aggression 0.4), floor RV.idleFloor -> 45..60 frames.  Off at 1.  Wait, Orchestra Hit and the attacks keep their timers.  Test: extra.lua.
+* The Lua toolchain was rebuilt (lua 5.1.1 per the notes above at /home/claude/bbs/tools/lua51/lua, the game's
+  Factory.lub at /home/claude/bbs/tools/game/Factory_orig.lub, the game's scripts for the tests at
+  /home/claude/bbs/rv/lub): genrevenge.py --check reproduced the committed Factory_revenge.lub byte for byte first.
+  src/bundle_gen.h's rv_factory is spliced from the new .lub (genbundle.py needs the Combo Flow exe).
+
+## Symphony Master's instruments: revenge values (bosses.lua instrument; 2026-12-21)
+
+* Asked for after a fight where they never struck: hitting the instrument he sent cancels its Attack (OnDamage 0 ->
+  Damage -> Return), its OnEndState sends MSG_ATTACK_END, he sends the next - a combo on each in turn, none hits.
+* cfg.b02cd00 / b03cd00 / b04cd00: limit 8 (6 at first), armorStates { Attack = true } (every attack armoured, sent by him or
+  not), counter = their own Attack (from Idling / Return / Damage only), armour until back in Idling, pace = false,
+  no opening.  A break-out's Attack also ends with MSG_ATTACK_END: if he is waiting on another instrument he sends
+  the next one early (two can be out at once).  Tests: extra.lua.
+* [EnemySpeed] skip: the Symphony Master's Hysteria (motion 3, the only state of his with it; damage collision off)
+  plays at the game's speed - the motion index is (s16)[[obj+0x78]+0x32] (GetCurrentMotion 2bb580 -> 1d4510), and
+  [obj+0x78] is the motion handed to the hooked step call.

@@ -1915,10 +1915,10 @@ static void t_style(void) {
         *test_style_keep() = 1;
         /* a finisher that is USED still ends the style: the bit is only away for the offer's own call */
         CHECK(*(u32*)(cmd + 0x64) & 0x20, "the revert-after-a-finisher flag is in place for a finisher that is used");
-        /* the Command Style timer: 25 s from each new style, paused by a finisher, out = the game's end of a style */
+        /* the Command Style timer: 17.5 s from each new style, paused by a finisher, out = the game's end of a style */
         { extern float *test_style_timer(void); extern int test_style_timer_on(void); extern void style_timer_tick(u8 *cmd);
           extern float *test_style_time(void);
-          CHECK(*test_style_time() == 25.0f, "StyleTime: 25 s built in (%g)", *test_style_time());
+          CHECK(*test_style_time() == 17.5f, "StyleTime: 17.5 s built in (%g)", *test_style_time());
           *test_style_time() = 25.0f;                     /* the counts below are for 25 s */
           float dt_keep = *(float*)(cmd + 0x20); *(float*)(cmd + 0x20) = 1.0f; *(int*)(cmd + 0x9c) = 0;
           *(int*)(cmd + 0x1a8) = 1; *(u16*)(cmd + 0x188) = 0x154; *(u16*)(cmd + 0x190) = 0x151; *(u32*)(cmd + 0x60) = 0; *(u32*)(cmd + 0x64) = 0x30;
@@ -1932,12 +1932,34 @@ static void t_style(void) {
           for (int i = 0; i < 998; i++) style_timer_tick(cmd);
           *(u32*)(cmd + 0x60) = 0x4000; for (int i = 0; i < 300; i++) style_timer_tick(cmd);
           CHECK(*test_style_timer() == 201.0f, "cmd+0x60 0x4000 (set in combos too): no pause (%.0f)", *test_style_timer());
+          *(u32*)(cmd + 0x60) = 0x24000; for (int i = 0; i < 300; i++) style_timer_tick(cmd);
+          CHECK(*test_style_timer() == 201.0f, "a finisher fired (+0x60 0x20000 with 0x4000), not yet playing: paused (%.0f)", *test_style_timer());
+          *(u32*)(cmd + 0x60) = 0x20000; for (int i = 0; i < 100; i++) style_timer_tick(cmd);
+          CHECK(*test_style_timer() == 101.0f, "a finisher offered, not fired: runs (%.0f)", *test_style_timer());
+          *test_style_timer() = 201.0f;
           *(u32*)(cmd + 0x60) = 0;
           { static u8 fm[0x200], fpl[0x400]; u8 *km = G(u8*, 0x10f9ee40); *(u8**)(fm + 0x118) = fpl; G(u8*, 0x10f9ee40) = fm;
             *(u16*)(fpl + 0x304) = 0x14; for (int i = 0; i < 100; i++) style_timer_tick(cmd);
             CHECK(*test_style_timer() == 201.0f, "a finisher playing (player state 0x14): paused (%.0f)", *test_style_timer());
             *(u16*)(fpl + 0x304) = 0x10; for (int i = 0; i < 100; i++) style_timer_tick(cmd);
             CHECK(*test_style_timer() == 101.0f, "a style combo (state 0x10): runs (%.0f)", *test_style_timer());
+            #define T_RUNS(what) do { *test_style_timer() = 201.0f; for (int i = 0; i < 100; i++) style_timer_tick(cmd); \
+                CHECK(*test_style_timer() == 101.0f, what ": runs (%.0f)", *test_style_timer()); } while (0)
+            #define T_PAUSED(what) do { *test_style_timer() = 201.0f; for (int i = 0; i < 100; i++) style_timer_tick(cmd); \
+                CHECK(*test_style_timer() == 201.0f, what ": paused (%.0f)", *test_style_timer()); } while (0)
+            G(u32, 0x10f9ee48) |= 0x2000; T_PAUSED("the HUD hidden ([10f9ee48] 0x2000: events, a Mirage Arena round change)"); G(u32, 0x10f9ee48) &= ~0x2000u;
+            *(u16*)(fpl + 0x304) = 0x18; *(s16*)(fpl + 0x310) = 1; T_RUNS("a shotlock being aimed (state 0x18 step 1)");
+            *(s16*)(fpl + 0x310) = 3; T_PAUSED("a shotlock firing (state 0x18 step 3)");
+            *(s16*)(fpl + 0x310) = 4; T_PAUSED("a shotlock's end (state 0x18 step 4)");
+            *(s16*)(fpl + 0x310) = 0;
+            *(u16*)(fpl + 0x304) = 0x1a; T_PAUSED("a D-Link change (state 0x1a)");
+            *(u16*)(fpl + 0x304) = 0x1d; *(u16*)(fpl + 0x312) = 0x13f; T_PAUSED("a prompt move (state 0x1d, Astro Shot)");
+            *(u16*)(fpl + 0x304) = 0x13; *(u16*)(fpl + 0x312) = 0xdf; T_PAUSED("a team move (state 0x13, Trinity Limit)");
+            *(u16*)(fpl + 0x312) = 0xe9; T_RUNS("another state-0x13 command (a dwarf, e9)");
+            *(u16*)(fpl + 0x304) = 0x17; *(u16*)(fpl + 0x312) = 0x13e; T_PAUSED("a friend move (state 0x17, Swing Slash)");
+            *(u16*)(fpl + 0x312) = 0x117; T_RUNS("a reprisal (state 0x17, Payback Raid)");
+            *(u16*)(fpl + 0x304) = 0x1f; *(u16*)(fpl + 0x312) = 0xf0; T_PAUSED("Dark Spiral (state 0x1f)");
+            *(u16*)(fpl + 0x304) = 0x10; *(u16*)(fpl + 0x312) = 0; *(s16*)(fpl + 0x310) = 0;
             G(u8*, 0x10f9ee40) = km; *test_style_timer() = 201.0f; }
           *(u32*)(cmd + 0x60) = 0; *(float*)(cmd + 0x20) = 0; for (int i = 0; i < 50; i++) style_timer_tick(cmd);
           CHECK(*test_style_timer() == 201.0f, "the game paused (frame time 0): paused (%.0f)", *test_style_timer());
@@ -1947,13 +1969,31 @@ static void t_style(void) {
           *(int*)(cmd + 0x1a8) = 1; *(u16*)(cmd + 0x188) = 0x154; style_timer_tick(cmd);
           for (int i = 0; i < 1498; i++) style_timer_tick(cmd);
           CHECK(*(int*)(cmd + 0x1a8) == 1 && test_style_timer_on(), "one tick before the end: still in the style");
+          *(u32*)(cmd + 0x60) = 0x4000; for (int i = 0; i < 30; i++) style_timer_tick(cmd);
+          CHECK(*(int*)(cmd + 0x1a8) == 1 && test_style_timer_on() && *test_style_timer() == 0.0f,
+                "out of time with an attack under way (+0x60 0x4000, a combo too): the style waits for it (level %d)", *(int*)(cmd + 0x1a8));
+          *(u32*)(cmd + 0x60) = 0;
           style_timer_tick(cmd);
           CHECK(*(int*)(cmd + 0x1a8) == 0 && !test_style_timer_on() && *(u16*)(cmd + 0x190) == 0x151 && !(*(u32*)(cmd + 0x64) & 0x100),
                 "time out: the game's end of a style - back to the normal style, not level 1 (level %d)", *(int*)(cmd + 0x1a8));
-          *(int*)(cmd + 0x1a8) = 1; *(u32*)(cmd + 0x60) = 0x40000; style_timer_tick(cmd);
-          CHECK(!test_style_timer_on(), "a forced style: no timer");
-          *(u32*)(cmd + 0x60) = 0; *(u32*)(cmd + 0x64) = 0xb0; style_timer_tick(cmd);
-          CHECK(!test_style_timer_on(), "linked (D-Link): no timer");
+          *(int*)(cmd + 0x1a8) = 1; *(u16*)(cmd + 0x188) = 0x155; *(u32*)(cmd + 0x64) = 0x40030; style_timer_tick(cmd);
+          CHECK(!test_style_timer_on(), "a forced style (+0x64 0x40000): no timer");
+          *(u32*)(cmd + 0x64) = 0x30; for (int i = 0; i < 300; i++) style_timer_tick(cmd);
+          CHECK(!test_style_timer_on(), "the forced style once the flag is gone: still not timed");
+          *(int*)(cmd + 0x1a8) = 0; style_timer_tick(cmd);
+          *(int*)(cmd + 0x1a8) = 1; *(u16*)(cmd + 0x188) = 0x154; for (int i = 0; i < 101; i++) style_timer_tick(cmd);
+          CHECK(test_style_timer_on() && *test_style_timer() == 1399.0f, "a new style: timed (%.0f)", *test_style_timer());
+          *(u32*)(cmd + 0x60) = 0x40000; for (int i = 0; i < 30; i++) style_timer_tick(cmd);
+          *(u32*)(cmd + 0x60) = 0; for (int i = 0; i < 300; i++) style_timer_tick(cmd);
+          CHECK(test_style_timer_on() && *test_style_timer() == 1069.0f,
+                "cmd+0x60 0x40000 for a moment (some commands, the log): the timer runs on, no restart (%.0f)", *test_style_timer());
+          *(u32*)(cmd + 0x64) = 0xb0; for (int i = 0; i < 20; i++) style_timer_tick(cmd);
+          CHECK(test_style_timer_on() && *test_style_timer() == 1069.0f, "linked for a moment: paused (%.0f)", *test_style_timer());
+          *(u32*)(cmd + 0x64) = 0x30; for (int i = 0; i < 300; i++) style_timer_tick(cmd);
+          CHECK(test_style_timer_on() && *test_style_timer() == 769.0f, "... then runs on, no restart (%.0f)", *test_style_timer());
+          *(int*)(cmd + 0x1a8) = 0; style_timer_tick(cmd);
+          *(int*)(cmd + 0x1a8) = 1; *(u16*)(cmd + 0x188) = 0x157; *(u32*)(cmd + 0x64) = 0xb0; style_timer_tick(cmd);
+          CHECK(!test_style_timer_on(), "a style taken while linked (D-Link): no timer");
           *(u32*)(cmd + 0x64) = 0x30; *(int*)(cmd + 0x1a8) = 0; style_timer_tick(cmd); *(float*)(cmd + 0x20) = dt_keep; *test_style_time() = 25.0f; }
       }
       }
@@ -2812,7 +2852,7 @@ static void t_bosshp(void) {
     for (unsigned i = 0; i < 6; i++) CHECK(call_target(load[i]) != RVA(0x2d0700), ".epd load %x is hooked", load[i]);
     CHECK(call_target(0x2b7dfe) != RVA(0x2d2ec0), "HP reset is hooked");
     CHECK(call_target(0x2d2510) != RVA(0xd2960), "the damage floor call is hooked");
-    static const struct { const char *n; int pct; } P[] = { { "b10sb00", 100 }, { "b10ex00", 110 }, { "b20ls00", 105 },
+    static const struct { const char *n; int pct; } P[] = { { "b10sb00", 125 }, { "b11sb00", 120 }, { "b12sb00", 100 }, { "b51vs00", 100 }, { "b01cd00", 117 }, { "b03cd00", 100 }, { "b05cd00", 100 }, { "b10ex00", 110 }, { "b20ls00", 105 },
         { "b40ex00", 130 }, { "b52ex00", 125 }, { "b12ex00", 100 }, { "b01ex00", 100 }, { "b81vs00", 100 },
         { "b85vs00", 100 }, { "b02ex00", 100 }, { "b80vs00", 100 }, { "m01ex00", 100 } };
     for (unsigned i = 0; i < sizeof P / sizeof *P; i++)
@@ -2821,7 +2861,7 @@ static void t_bosshp(void) {
     u8 stub[11] = { 0x48, 0xb8 }; u64 a = (u64)lvl; memcpy(stub + 2, &a, 8); stub[10] = 0xc3;
     u8 keep[11]; memcpy(keep, RVA(0x2cef40), 11); memcpy(RVA(0x2cef40), stub, 11);
     static const struct { const char *n; float hp; int want; } T[] = { { "b40ex00", 900, 1170 }, { "b52ex00", 1500, 1875 },
-        { "b10ex00", 550, 605 }, { "b10sb00", 400, 400 }, { "b12ex00", 200, 200 }, { "b81vs00", 1000, 1000 }, { "m01ex00", 30, 60 } };
+        { "b10ex00", 550, 605 }, { "b10sb00", 400, 500 }, { "b11sb00", 250, 300 }, { "b12sb00", 250, 250 }, { "b01cd00", 450, 525 }, { "b02cd00", 200, 200 }, { "b04cd00", 200, 200 }, { "b10sb00", 1400, 1400 } /* not the story HP: left alone */, { "b01he00", 700, 700 }, { "b12ex00", 200, 200 }, { "b81vs00", 1000, 1000 }, { "m01ex00", 30, 60 } };
     for (unsigned i = 0; i < sizeof T / sizeof *T; i++) {
         u8 *ent = calloc(1, 0x300), *epd = calloc(1, 0x100);
         memcpy(epd, "@EPD", 4); *(float*)(epd + 0xc) = T[i].hp;
@@ -2855,6 +2895,20 @@ static void t_bosshp(void) {
         CHECK(d1 == 1 && d2 == 26 && d3 == 1, "damage floor: 1875 HP boss looked up as 1500 (%d -> %d), normal enemies untouched (%d)", d1, d2, d3);
     } else printf("  (floor part skipped: no table)\n");
     G(u8, 0x10fa0881) = diff;
+    /* [EnemySpeed]: the call at 1d60e1 goes through our stub; listed enemies x1.3, others 1 */
+    { extern float test_espd_factor(const u8 *obj); extern int test_espd_hooked(void);
+      CHECK(test_espd_hooked(), "enemy animation speed: the step call is hooked");
+      u8 *o = calloc(1, 0x300);
+      strcpy((char*)o + 0xf0, "b02cd00"); CHECK(test_espd_factor(o) == 1.3f, "instrument b02cd00: x1.3 (%g)", test_espd_factor(o));
+      u8 *mo = calloc(1, 0x40); *(u8**)(o + 0x78) = mo;
+      strcpy((char*)o + 0xf0, "b01cd00"); *(s16*)(mo + 0x32) = 12; CHECK(test_espd_factor(o) == 1.3f, "Symphony Master: x1.3 (%g)", test_espd_factor(o));
+      *(s16*)(mo + 0x32) = 3; CHECK(test_espd_factor(o) == 1.0f, "Symphony Master's Hysteria (motion 3): the game's speed (%g)", test_espd_factor(o));
+      strcpy((char*)o + 0xf0, "b03cd00"); CHECK(test_espd_factor(o) == 1.3f, "an instrument playing its motion 3: x1.3 (%g)", test_espd_factor(o));
+      *(u8**)(o + 0x78) = NULL; free(mo);
+      strcpy((char*)o + 0xf0, "b05cd00"); CHECK(test_espd_factor(o) == 1.0f, "b05cd00 not listed: x1 (%g)", test_espd_factor(o));
+      strcpy((char*)o + 0xf0, "b10sb00"); CHECK(test_espd_factor(o) == 1.0f, "Wheel Master: x1 (%g)", test_espd_factor(o));
+      memset(o + 0xf0, 0, 16); CHECK(test_espd_factor(o) == 1.0f, "no name (the player and the like): x1");
+      free(o); }
     printf("t_bosshp done\n");
 }
 static void t_special(void) {
@@ -3620,12 +3674,17 @@ static void t_menu(void) {
     CHECK(*st == 1, "confirm on Magic opens the list (state %d)", *st);
     press(PAD_DOWN); press(PAD_DOWN); CHECK(sel[0] == 2, "cursor in list %d", sel[0]);
     press(PAD_UP); CHECK(sel[0] == 1, "up %d", sel[0]);                 /* entry 1 of the magic list = Strike Raid */
+    sel[1] = 2;                                                           /* the item list was left on its third row */
     press(PAD_X);
     CHECK(*(u16*)(cmd + 0x80) == 0x65 && *(u8**)(cmd + 0x90) == plate[2], "Strike Raid queued: %x", *(u16*)(cmd + 0x80)); TAKE();
     CHECK(*st == 0 && *cur == 0 && *test_mp() == 90, "back on Attack after the cast, MP %.0f", *test_mp());
+    CHECK(sel[0] == 0 && sel[1] == 2, "the magic list goes to its first row; the item list keeps its own (%d, %d)", sel[0], sel[1]);
+    sel[1] = 0;
     *(u64*)(cmd + 0x80) = 0;                                              /* the player took it */
-    /* list remembers its cursor; left backs out without casting */
-    press(PAD_DOWN); press(PAD_X); CHECK(*st == 1 && sel[0] == 1, "list reopened at %d", sel[0]);
+    /* a list whose entry was used opens on its first row; one left without using anything keeps its cursor; the
+       other list keeps its own (it was left on 2 here); left backs out without casting */
+    press(PAD_DOWN); press(PAD_X); CHECK(*st == 1 && sel[0] == 0, "Strike Raid used: the list reopens on its first row (%d)", sel[0]);
+    press(PAD_DOWN); press(PAD_LEFT); press(PAD_X); CHECK(*st == 1 && sel[0] == 1, "left on row 1 without using it: reopens on row 1 (%d)", sel[0]);
     press(PAD_LEFT); CHECK(*st == 0 && *cur == 1 && *(u64*)(cmd + 0x80) == 0, "left closes the list");
     /* d-pad right opens the list of the entry under the cursor, as confirm does; not on Attack; the game never sees
        it as a confirm; in a list it does nothing */

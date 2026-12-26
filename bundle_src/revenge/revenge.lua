@@ -143,6 +143,9 @@ if RV.mobRecover > 100 or RV.mobRecover <= 0 then RV.mobRecover = 1.0 end
 -- WanderScale (the stagger as the others: RV.mobRecover); same floor
 RV.mobHeartless = 9008.5
 if RV.mobHeartless > 100 or RV.mobHeartless <= 0 then RV.mobHeartless = 0.75 end
+-- the Symphony Master's idle ([Bosses] SymphonyMasterIdle, 2026-12-21: his own value, a little less than Aggression)
+RV.symIdle = 9009.5
+if RV.symIdle > 100 or RV.symIdle <= 0 then RV.symIdle = 0.5 end
 -- the 31 Unversed (base game m01..m22, m25 Blobmob; Final Mix m50..m57), the two goons of Enchanted Dominion and
 -- the three Heartless (m40 Shadow, m41 Neoshadow, m42 Darkball, by their moves).
 -- Not here: Prize Pod (m23, it only runs), the Disney Town fruitball copies, bosses, allies.
@@ -156,6 +159,13 @@ for _, n in ipairs { "m01ex00", "m02ex00", "m03ex00", "m04ex00", "m05ex00", "m06
                      -- the Heartless
                      "m40ex00", "m41ex00", "m42ex00" } do RV.mobs[n] = true end
 local HEARTLESS = { m40ex00 = true, m41ex00 = true, m42ex00 = true }
+-- large bosses paced through the same hook, without revenge values (2026-12-21): only the states listed, scaled by
+-- their own value (scale = the RV field; floor RV.idleFloor as the humanoid bosses).  Symphony Master: Idling sets
+-- RandomInRange(60, 120), x RV.symIdle ([Bosses] SymphonyMasterIdle, 1 = his own); his Wait after each move (120)
+-- and his attacks keep their timers.  Not [Mobs] Enabled.
+local PACE_ONLY = { b01cd00 = { states = { Idling = "idle" }, scale = "symIdle" } }
+for n in pairs(PACE_ONLY) do RV.mobs[n] = true end
+RV.paceOnly = PACE_ONLY
 -- their states that set a wait (read from all 33 scripts): what kind of wait each is
 local MOB_KIND = {
   Idling = "idle", Idling2 = "idle", InIdling = "idle", InIdlingNeedle = "idle", Rock_Idling = "idle",
@@ -1331,7 +1341,10 @@ RV.attach = attach
 
 -- a regular enemy: only its waits (see RV.mobWait above); the state it enters or runs decides what a SetTimer means
 local function attachMob(ent, name, handle)
-  if type(ent) ~= "table" or RV.mobOn < 0.5 or not installPace() then return end
+  if type(ent) ~= "table" then return end
+  if PACE_ONLY[name] == nil and RV.mobOn < 0.5 then return end
+  if PACE_ONLY[name] ~= nil and (RV[PACE_ONLY[name].scale] or 1) >= 1 then return end
+  if not installPace() then return end
   local st = rawget(ent, "__rvmob")
   if st == nil then
     st = { name = name }
@@ -1339,6 +1352,17 @@ local function attachMob(ent, name, handle)
     st.pace = function(h, v)
       local mh = rawget(ent, "myHandle")
       if mh ~= nil and mh ~= h then return v end
+      local po = PACE_ONLY[name]
+      if po ~= nil then
+        if po.states[st.state] == "idle" and type(v) == "number" then
+          local k, fl = RV[po.scale] or 1, RV.idleFloor
+          if k >= 1 or v <= fl then return v end
+          local n = v * k
+          if n < fl then n = fl end
+          return n
+        end
+        return v
+      end
       local own = MOB_OWN[name]
       return mobValue((own ~= nil and own[st.state]) or MOB_KIND[st.state], v, name)
     end

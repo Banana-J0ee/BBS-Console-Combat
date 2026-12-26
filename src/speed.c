@@ -1222,6 +1222,25 @@ void test_cb_set(int len, int air, float win, const char *ends) {
 }
 int test_cb_pending(void) { return g_cb_pend ? g_cb_pstep : 0; }
 
+/* Wingblade's swords after a command (2026-12-24).  The style's sword controller (player+0x3b8, made by 28bb40,
+   updated each frame by 28c490 from the player update at 220afc: +0x30 its mode, +0x32 the mask of swords that
+   float) looks at which attack the player starts (player+0x422: a2 / a3 / a4 the style hits send 2 swords away
+   each, a5 the dash and a6 the finisher bring all 6) only on the frame an attack starts (player+0x31c 0x400000,
+   one frame).  During a command it is in mode 3, which goes back to mode 1 on that same flag without looking at the
+   attack.  A command cut short or taking a combo step starts the next style hit on the very frame the command ends,
+   so the hit was missed: after a command in step 3 the dash never brought its swords (debug log 2026-12-24: mode 1
+   all through the dash, mode 4 in every other dash).  In the game a command plays out and the controller is back in
+   mode 1 before the next attack.  When the controller has just gone from mode 3 to mode 1 on the first frame of
+   one of the style's attacks (a2..a6, the animations it looks for), its update runs once more, now in mode 1, so it
+   takes the hit as the game would a frame later. */
+static void MSABI wb_ctl_hook(u8 *ctl, u8 *pl) {
+    u8 was = ctl ? ctl[0x30] : 0;
+    FN(void, 0x28c490, u8*, u8*)(ctl, pl);
+    u16 anim = pl ? *(u16*)(pl + 0x422) : 0;
+    if (ctl && pl && was == 3 && ctl[0x30] == 1 && (*(u32*)(pl + 0x31c) & 0x400000) && anim >= 0xa2 && anim <= 0xa6) {
+        FN(void, 0x28c490, u8*, u8*)(ctl, pl);
+    }
+}
 static void MSABI tick_hook(u8 *pl) {
     DWORD t0 = g_debug ? GetTickCount() : 0;
     frame_gap_log(pl, t0);
@@ -1240,6 +1259,72 @@ static void MSABI tick_hook(u8 *pl) {
         if (own > 20) LOG("frame gap: our per-frame work took %lu ms", (unsigned long)own);
     }
     FN(void, 0x23b3a0, u8*)(pl);
+}
+
+/* ---- [EnemySpeed] (2026-12-21): chosen enemies animate faster ----
+   Every object's update (the base update around 1d5fe8) advances its animation by its frame time (+0x20) times its
+   speed factor (+0x1a8, the one Haste / Slow / Stop write; SetMotionSpeed in the scripts):
+       1d60cd  mulss xmm6, [rdi+0x1a8] ; mov r8d, 1 ; mov rcx, rdx (= [rdi+0x78], the motion) ; movaps xmm1, xmm6
+       1d60e1  call efc10                (motion, step, 1)
+   The call is redirected through a stub that hands on rdi (the object; callee-saved, still the caller's) as a 4th
+   argument, and the step is multiplied for a listed enemy (its code at +0xf0).  A multiplier on top of the game's
+   factor: Slow / Stop on it still work.  Hit windows and triggers follow the animation.  Not changed: waits a
+   script counts itself and movement driven by velocity.  Defaults: Symphony Master and its three instruments 1.3. */
+#define ESPD_CALL 0x1d60e1
+#define ESPD_FN   0xefc10
+/* skip: an animation (the motion index the scripts use, (s16)[motion+0x32] - GetCurrentMotion 2bb580 -> 1d4510) that
+   keeps the game's speed: the Symphony Master's Hysteria (motion 3; he cannot be hit while it plays) */
+typedef struct { char name[8]; float f; short skip; } EnemySpeed;
+static const EnemySpeed k_espd[] = { { "b01cd00", 1.3f, 3 }, { "b02cd00", 1.3f, -1 }, { "b03cd00", 1.3f, -1 }, { "b04cd00", 1.3f, -1 } };
+static EnemySpeed g_espd[32];
+static int g_espd_n, c_espd = 1;
+static void espd_set(const char *name, float f, int skip) {
+    if (!name[0] || strlen(name) > 7) return;
+    if (!(f >= 0.25f)) f = 1.0f; if (f > 3.0f) f = 3.0f;
+    for (int i = 0; i < g_espd_n; i++) if (!strcmp(g_espd[i].name, name)) { g_espd[i].f = f; if (skip != -2) g_espd[i].skip = (short)skip; return; }
+    if (g_espd_n < (int)(sizeof g_espd / sizeof *g_espd)) { snprintf(g_espd[g_espd_n].name, 8, "%s", name); g_espd[g_espd_n].skip = (short)(skip == -2 ? -1 : skip); g_espd[g_espd_n++].f = f; }
+}
+static void espd_config(void) {
+    g_espd_n = 0;
+    for (unsigned i = 0; i < sizeof k_espd / sizeof *k_espd; i++) espd_set(k_espd[i].name, k_espd[i].f, k_espd[i].skip);
+    char b[32]; GetPrivateProfileStringA("EnemySpeed", "Enabled", "1", b, sizeof b, g_ini); c_espd = atoi(b);
+    static char sec[4096]; sec[0] = sec[1] = 0;
+    GetPrivateProfileSectionA("EnemySpeed", sec, sizeof sec, g_ini);
+    for (char *e = sec; *e; e += strlen(e) + 1) {
+        char k[32]; float v;
+        if (sscanf(e, " %31[^= ] = %f", k, &v) != 2) continue;
+        for (char *c = k; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
+        if (k[0] != 'b' && k[0] != 'm') continue;                  /* bosses and enemies by code; not Enabled */
+        espd_set(k, v, -2);                                         /* keeps a listed enemy's skipped animation */
+    }
+}
+static float espd_factor(const u8 *obj, const u8 *motion) {
+    if (!c_espd || !obj) return 1.0f;
+    const char *n = (const char*)obj + 0xf0;
+    if (n[0] != 'b' && n[0] != 'm') return 1.0f;
+    for (int i = 0; i < g_espd_n; i++) if (!strncmp(n, g_espd[i].name, 8)) {
+        if (g_espd[i].skip >= 0 && motion && *(const s16*)(motion + 0x32) == g_espd[i].skip) return 1.0f;
+        return g_espd[i].f;
+    }
+    return 1.0f;
+}
+static u64 MSABI espd_step(void *motion, float step, int flag, u8 *obj) {
+    float f = espd_factor(obj, (const u8*)motion);
+    return FN(u64, ESPD_FN, void*, float, int)(motion, f != 1.0f ? step * f : step, flag);
+}
+float test_espd_factor(const u8 *obj) { return espd_factor(obj, *(u8**)(obj + 0x78)); }
+u64 test_espd_step(void *motion, float step, int flag, u8 *obj) { return espd_step(motion, step, flag, obj); }
+int test_espd_hooked(void) { return *(u8*)RVA(ESPD_CALL) == 0xE8 && (s64)*(s32*)RVA(ESPD_CALL + 1) != (s64)ESPD_FN - (ESPD_CALL + 5); }
+static void espd_install(void) {
+    espd_config();
+    if (!c_espd || !g_espd_n) return;
+    u8 *stub = near_alloc(24); if (!stub) return;
+    u8 *q = stub;
+    *q++ = 0x49; *q++ = 0x89; *q++ = 0xF9;                         /* mov r9, rdi   (the object) */
+    *q++ = 0x48; *q++ = 0xB8; void *t = (void*)espd_step; memcpy(q, &t, 8); q += 8;   /* mov rax, espd_step */
+    *q++ = 0xFF; *q++ = 0xE0;                                       /* jmp rax */
+    if (hook_call(ESPD_CALL, ESPD_FN, stub, "enemy animation speed"))
+        LOG("speed: enemy animation speed for %d enemies (%s x%.2f ...)", g_espd_n, g_espd[0].name, g_espd[0].f);
 }
 
 /* ---- install ---- */
@@ -1293,6 +1378,7 @@ int speed_check(void) {
     /* The D-Link ability Haste (0x1a7): the player's setup 21e490 sets the speed factor (pl+0x1a8, 21de30) to 2.0 when
        the D-Link has it [21e7f1 movss xmm1, [6ec4e8]].  That 2.0 is a constant many others read, so only this load is
        pointed at a value of our own.  Independent of [Speed] Enabled. */
+    espd_install();                                                  /* [EnemySpeed], independent of [Speed] Enabled */
     c_dlink_haste = ini_f("DLinkHaste", c_dlink_haste);
     if (c_dlink_haste != 2.0f && c_dlink_haste > 0.0f) {
         if (c_dlink_haste > 4.0f) c_dlink_haste = 4.0f;
@@ -1356,6 +1442,7 @@ void speed_apply(void) {
     hook_ctx(&S_fall_hover, h_hover, "fall hover");
     if (c_launch) hook_ctx(&S_launch, h_launch, "launch height");
     hook_call(0x220b1d, 0x23b3a0, tick_hook, "player tick");
+    if (c_cc || c_cb_on) hook_call(0x220afc, 0x28c490, wb_ctl_hook, "Wingblade swords after a command");
     if (c_as_lock > 0.0f) {
         hook_ctx(&S_move_dec, h_move_dec, "movement command decode (Air Slide lock)");
         hook_ctx(&S_hover_slide, h_hover_slide, "style hover Air Slide (Air Slide lock)");
