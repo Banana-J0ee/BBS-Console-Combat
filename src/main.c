@@ -229,6 +229,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
         }
         log_open();
         LOG("bbskh2 loading; exe base %p; settings %s", g_base, g_ini);
+        LOG("build %s %s UTC", __DATE__, __TIME__);   /* which build is running */
         veh_first();
         char off[MAX_PATH + 32]; snprintf(off, sizeof off, "%sbbskh2_off.txt", g_dir);
         if (GetFileAttributesA(off) != INVALID_FILE_ATTRIBUTES) LOG("bbskh2_off.txt present: patches not applied");
